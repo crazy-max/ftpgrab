@@ -23,7 +23,7 @@ github.com/aokoli/goutils
 # github.com/bitfield/gotestdox v0.2.2
 ## explicit; go 1.18
 github.com/bitfield/gotestdox
-# github.com/crazy-max/gonfig v0.10.0
+# github.com/crazy-max/gonfig v0.11.0
 ## explicit; go 1.25.0
 github.com/crazy-max/gonfig
 github.com/crazy-max/gonfig/env
