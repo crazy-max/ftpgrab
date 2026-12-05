@@ -13,12 +13,13 @@ ftpgrab --schedule "CRON_TZ=Asia/Tokyo */30 * * * *"
 
 ## What kind of CRON expression can I use for scheduling?
 
-A CRON expression represents a set of times, using 6 space-separated fields.
+FTPGrab accepts five cron fields with an optional leading seconds field.
 
 * `*/30 * * * *` will launch a job every 30 minutes.
 * `*/15 * * * * *` will launch a job every 15 seconds.
 
-More examples can be found on the [official library documentation](https://godoc.org/github.com/robfig/cron#hdr-CRON_Expression_Format).
+For more examples, see the
+[cron documentation](https://pkg.go.dev/github.com/crazy-max/cron/v3#hdr-Schedule_expressions).
 
 ## How to grab from multiple sources?
 
