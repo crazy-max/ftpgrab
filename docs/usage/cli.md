@@ -36,7 +36,7 @@ Following environment variables can be used in place:
 | Name            | Default | Description                                                                                                |
 |-----------------|---------|------------------------------------------------------------------------------------------------------------|
 | `CONFIG`        |         | FTPGrab configuration file                                                                                 |
-| `SCHEDULE`      |         | [CRON expression](https://godoc.org/github.com/robfig/cron#hdr-CRON_Expression_Format) to schedule FTPGrab |
+| `SCHEDULE`      |         | [CRON expression](https://pkg.go.dev/github.com/crazy-max/cron/v3#hdr-Schedule_expressions) for FTPGrab    |
 | `LOG_LEVEL`     | `info`  | Log level output                                                                                           |
 | `LOG_JSON`      | `false` | Enable JSON logging output                                                                                 |
 | `LOG_TIMESTAMP` | `true`  | Adds the current local time as UNIX timestamp to the logger context                                        |

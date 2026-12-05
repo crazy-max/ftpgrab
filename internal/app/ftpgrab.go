@@ -4,11 +4,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/crazy-max/cron/v3"
 	"github.com/crazy-max/ftpgrab/v7/internal/config"
 	"github.com/crazy-max/ftpgrab/v7/internal/grabber"
 	"github.com/crazy-max/ftpgrab/v7/internal/notif"
 	"github.com/hako/durafmt"
-	"github.com/robfig/cron/v3"
 	"github.com/rs/zerolog/log"
 )
 
