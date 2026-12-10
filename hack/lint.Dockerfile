@@ -4,7 +4,7 @@ ARG GO_VERSION="1.27"
 # renovate: datasource=docker depName=tonistiigi/xx versioning=docker
 ARG XX_VERSION="1.10.0"
 # renovate: datasource=docker depName=alpine versioning=docker
-ARG ALPINE_VERSION="3.24"
+ARG ALPINE_VERSION="3.25"
 # renovate: datasource=github-releases depName=golangci/golangci-lint
 ARG GOLANGCI_LINT_VERSION="v2.15.0"
 ARG GOLANGCI_FROM_SOURCE="true"
