@@ -67,10 +67,10 @@ type stubReadCloser struct {
 }
 
 func (r *stubReadCloser) Read(p []byte) (int, error) {
-	if r.readErr != nil {
-		return 0, r.readErr
-	}
-	if r.data == nil {
+	if r.data == nil || r.data.Len() == 0 {
+		if r.readErr != nil {
+			return 0, r.readErr
+		}
 		return 0, io.EOF
 	}
 	return r.data.Read(p)
@@ -642,37 +642,90 @@ func TestShouldDiscardSession(t *testing.T) {
 	}
 }
 
+func TestRetrieveRetriesExpiredSession(t *testing.T) {
+	first := &stubFTPConn{retrErr: &textproto.Error{Code: 421, Msg: "Closing control connection"}}
+	fresh := &stubFTPConn{retrResp: io.NopCloser(bytes.NewBufferString("payload"))}
+	client := &Client{
+		ftp: first,
+		dial: func(string, netDialFunc, ...ftplib.DialOption) (ftpConn, error) {
+			return fresh, nil
+		},
+	}
+
+	var dest bytes.Buffer
+	require.NoError(t, client.Retrieve("/file.txt", &dest))
+	assert.Equal(t, "payload", dest.String())
+	assert.Equal(t, 1, first.quitCall)
+	assert.Equal(t, "/file.txt", fresh.retrPath)
+	assert.Same(t, fresh, client.ftp)
+}
+
+func TestRetrieveDoesNotRetryFreshSession(t *testing.T) {
+	dials := 0
+	client := &Client{
+		dial: func(string, netDialFunc, ...ftplib.DialOption) (ftpConn, error) {
+			dials++
+			return &stubFTPConn{retrErr: io.EOF}, nil
+		},
+	}
+
+	require.ErrorIs(t, client.Retrieve("/file.txt", io.Discard), io.EOF)
+	assert.Equal(t, 1, dials)
+	assert.Nil(t, client.ftp)
+}
+
+func TestRetrieveRetriesOnlyOnce(t *testing.T) {
+	fresh := &stubFTPConn{retrErr: io.ErrUnexpectedEOF}
+	dials := 0
+	client := &Client{
+		ftp: &stubFTPConn{retrErr: io.EOF},
+		dial: func(string, netDialFunc, ...ftplib.DialOption) (ftpConn, error) {
+			dials++
+			require.Equal(t, 1, dials)
+			return fresh, nil
+		},
+	}
+
+	require.ErrorIs(t, client.Retrieve("/file.txt", io.Discard), io.ErrUnexpectedEOF)
+	assert.Equal(t, 1, fresh.quitCall)
+	assert.Nil(t, client.ftp)
+}
+
+func TestRetrieveKeepsConnectionAfterPathError(t *testing.T) {
+	conn := &stubFTPConn{retrErr: &textproto.Error{Code: 550, Msg: "File unavailable"}}
+	client := &Client{ftp: conn}
+	require.ErrorIs(t, client.Retrieve("/missing", io.Discard), conn.retrErr)
+	assert.Same(t, conn, client.ftp)
+	assert.Zero(t, conn.quitCall)
+}
+
 func TestRetrieveReconnectsAfterSessionFailure(t *testing.T) {
 	for _, tt := range []struct {
-		name        string
-		retrErr     error
-		closeErr    error
-		wantPayload string
+		name     string
+		readErr  error
+		closeErr error
 	}{
 		{
-			name:        "close timeout",
-			closeErr:    timeoutError{},
-			wantPayload: "payload",
+			name:     "close timeout",
+			closeErr: timeoutError{},
 		},
 		{
-			name:    "RETR service unavailable",
-			retrErr: &textproto.Error{Code: 421, Msg: "Closing control connection"},
+			name:    "read timeout after partial transfer",
+			readErr: timeoutError{},
 		},
 		{
-			name:        "close transfer aborted",
-			closeErr:    &textproto.Error{Code: 426, Msg: "Transfer aborted"},
-			wantPayload: "payload",
+			name:     "close transfer aborted",
+			closeErr: &textproto.Error{Code: 426, Msg: "Transfer aborted"},
 		},
 		{
-			name:        "close malformed reply",
-			closeErr:    textproto.ProtocolError("short response: garbled reply"),
-			wantPayload: "payload",
+			name:     "close malformed reply",
+			closeErr: textproto.ProtocolError("short response: garbled reply"),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			firstConn := &stubFTPConn{
-				retrErr: tt.retrErr,
 				retrResp: &stubReadCloser{
+					readErr:  tt.readErr,
 					data:     bytes.NewBufferString("payload"),
 					closeErr: tt.closeErr,
 				},
@@ -699,7 +752,7 @@ func TestRetrieveReconnectsAfterSessionFailure(t *testing.T) {
 			err := client.Retrieve("/file.txt", &firstDest)
 			require.Error(t, err)
 			assert.Zero(t, dialCalls, "Retrieve must not retry a partial write")
-			assert.Equal(t, tt.wantPayload, firstDest.String())
+			assert.Equal(t, "payload", firstDest.String())
 			assert.Equal(t, 1, firstConn.quitCall)
 			assert.Nil(t, client.ftp)
 

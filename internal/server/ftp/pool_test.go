@@ -202,7 +202,7 @@ func TestPoolPreservesLastSessionReconnectFailure(t *testing.T) {
 		},
 	})
 	defer p.Close()
-	require.ErrorIs(t, p.Retrieve("/first", io.Discard), net.ErrClosed)
+	require.ErrorContains(t, p.Retrieve("/first", io.Discard), "server unavailable")
 	for range 3 {
 		require.ErrorContains(t, p.Retrieve("/next", io.Discard), "server unavailable")
 	}

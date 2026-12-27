@@ -302,16 +302,19 @@ func (c *Client) list(dir string) ([]*ftp.Entry, error) {
 
 // Retrieve file from server and write bytes to "dest".
 func (c *Client) Retrieve(filename string, dest io.Writer) error {
-	filename, err := c.pathenc.Encode(filename)
+	encodedFilename, err := c.pathenc.Encode(filename)
 	if err != nil {
 		return err
 	}
-	if err := c.ensureConnected(); err != nil {
-		return err
+	reused := c.ftp != nil
+	resp, err := c.retr(encodedFilename)
+	if err != nil && reused && c.ftp == nil {
+		// An idle session may have expired. Retry only before writing to dest.
+		log.Warn().Err(err).Str("file", filename).Msg("RETR failed on a broken connection, retrying on a new one")
+		resp, err = c.retr(encodedFilename)
 	}
-	resp, err := c.ftp.Retr(filename)
 	if err != nil {
-		return c.handleTransferError(err)
+		return err
 	}
 	_, copyErr := io.Copy(dest, resp)
 	closeErr := resp.Close()
@@ -319,6 +322,17 @@ func (c *Client) Retrieve(filename string, dest io.Writer) error {
 		return c.handleTransferError(err)
 	}
 	return nil
+}
+
+func (c *Client) retr(filename string) (io.ReadCloser, error) {
+	if err := c.ensureConnected(); err != nil {
+		return nil, err
+	}
+	resp, err := c.ftp.Retr(filename)
+	if err != nil {
+		return nil, c.handleTransferError(err)
+	}
+	return resp, nil
 }
 
 // Close closes ftp connection
