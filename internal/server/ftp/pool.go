@@ -23,6 +23,7 @@ type pool struct {
 	idle        []*Client
 	connecting  bool
 	limited     bool
+	timedOut    bool // The next connection attempt is a retry after a timeout.
 	closed      bool
 }
 
@@ -73,12 +74,20 @@ func (p *pool) acquire() (*Client, error) {
 			}
 			return nil, net.ErrClosed
 		}
-		if err != nil {
-			p.limited = true
-			log.Warn().Err(err).Int("sessions", len(p.sessions)).Msg("Cannot open additional FTP session, continuing with fewer connections")
-		} else {
+		switch {
+		case err == nil:
+			p.timedOut = false
 			p.sessions = append(p.sessions, session)
 			p.idle = append(p.idle, session)
+		case isTimeoutError(err) && !p.timedOut:
+			// One slow login does not mean that the server refuses more
+			// sessions. Try once more before settling for fewer.
+			p.timedOut = true
+			log.Warn().Err(err).Int("sessions", len(p.sessions)).Msg("Timed out opening additional FTP session, trying once more")
+		default:
+			p.timedOut = false
+			p.limited = true
+			log.Warn().Err(err).Int("sessions", len(p.sessions)).Msg("Cannot open additional FTP session, continuing with fewer connections")
 		}
 	}
 }

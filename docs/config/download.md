@@ -161,6 +161,9 @@ Choose a value within the server's per-user connection limit. If an additional
 FTP session cannot be opened, FTPGrab logs a warning and continues with fewer
 workers.
 
+If opening an additional session times out, it is tried once more before FTPGrab
+settles for fewer sessions.
+
 !!! example "Config file"
     ```yaml
     download:
