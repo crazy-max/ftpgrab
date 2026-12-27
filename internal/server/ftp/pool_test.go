@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/crazy-max/ftpgrab/v7/internal/config"
@@ -109,6 +111,61 @@ func TestPoolConcurrentTransfers(t *testing.T) {
 			require.ErrorIs(t, p.Retrieve("/after-close", io.Discard), net.ErrClosed)
 			_, err := p.ReadDir("/")
 			require.ErrorIs(t, err, net.ErrClosed)
+		})
+	}
+}
+
+func TestPoolRetriesTimedOutConnection(t *testing.T) {
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	refused := errors.New("530 Too many connections")
+	for _, tc := range []struct {
+		name     string
+		dials    []error // Outcome of each connection attempt, in order.
+		sessions int
+	}{
+		{name: "one timeout", dials: []error{timeout, nil, nil}, sessions: 3},
+		{name: "two timeouts", dials: []error{timeout, timeout}, sessions: 1},
+		{name: "refused", dials: []error{refused}, sessions: 1},
+		{name: "refused after a timeout", dials: []error{timeout, refused}, sessions: 1},
+		{name: "timeouts apart", dials: []error{timeout, nil, timeout, nil}, sessions: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPool(&Client{cfg: (&config.ServerFTP{}).GetDefaults(), ftp: &stubFTPConn{}})
+				attempts := 0
+				p.connectFunc = func() (*Client, error) {
+					attempts++
+					if attempts > len(tc.dials) {
+						return nil, refused
+					}
+					if err := tc.dials[attempts-1]; err != nil {
+						return nil, err
+					}
+					return &Client{ftp: &stubFTPConn{}}, nil
+				}
+				// Three operations hold their session, so each one wants its own.
+				finish := make(chan struct{})
+				var active atomic.Int32
+				var operations sync.WaitGroup
+				for range 3 {
+					operations.Go(func() {
+						session, err := p.acquire()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						active.Add(1)
+						<-finish
+						p.release(session)
+					})
+				}
+				synctest.Wait()
+				assert.Equal(t, tc.sessions, int(active.Load()))
+				assert.Equal(t, len(tc.dials), attempts)
+				close(finish)
+				operations.Wait()
+				assert.NoError(t, p.Close())
+			})
 		})
 	}
 }
