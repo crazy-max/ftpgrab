@@ -162,7 +162,9 @@ FTP session cannot be opened, FTPGrab logs a warning and continues with fewer
 workers.
 
 If opening an additional session times out, it is tried once more before FTPGrab
-settles for fewer sessions.
+settles for fewer sessions. If several sessions were in use and all are lost,
+FTPGrab tries for up to about 15 seconds to open a new one before giving up on
+the rest of the run.
 
 !!! example "Config file"
     ```yaml
