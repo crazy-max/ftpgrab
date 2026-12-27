@@ -13,7 +13,7 @@ require (
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/matcornic/hermes/v2 v2.1.0
 	github.com/pkg/errors v0.9.1
-	github.com/pkg/sftp v1.13.12
+	github.com/pkg/sftp v1.13.13
 	github.com/rs/zerolog v1.35.1
 	github.com/skeema/knownhosts v1.3.3
 	github.com/slack-go/slack v0.36.0
