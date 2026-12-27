@@ -26,7 +26,7 @@ github.com/bitfield/gotestdox
 # github.com/crazy-max/cron/v3 v3.2.0
 ## explicit; go 1.26.0
 github.com/crazy-max/cron/v3
-# github.com/crazy-max/gonfig v0.10.0
+# github.com/crazy-max/gonfig v0.11.0
 ## explicit; go 1.25.0
 github.com/crazy-max/gonfig
 github.com/crazy-max/gonfig/env

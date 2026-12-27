@@ -29,8 +29,11 @@ func DecodeToNode(labels map[string]string, rootName string, filters ...string) 
 				return nil, fmt.Errorf("invalid leading character '[' in field name (bracket is a slice delimiter): %s", v)
 			}
 
-			if strings.HasSuffix(v, "]") && v[0] != '[' {
-				indexLeft := strings.Index(v, "[")
+			if strings.HasSuffix(v, "]") {
+				indexLeft := strings.IndexByte(v, '[')
+				if indexLeft < 0 {
+					return nil, fmt.Errorf("unmatched ']' in label %q", key)
+				}
 				parts = append(parts, v[:indexLeft], v[indexLeft:])
 			} else {
 				parts = append(parts, v)

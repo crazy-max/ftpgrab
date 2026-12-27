@@ -1,8 +1,9 @@
 package gonfig
 
 import (
+	"fmt"
+
 	"github.com/crazy-max/gonfig/flag"
-	"github.com/pkg/errors"
 )
 
 // FlagLoader is the structure representring a flag loader.
@@ -30,7 +31,7 @@ func (l *FlagLoader) Load(cfg interface{}) (bool, error) {
 	}
 
 	if err := flag.Decode(l.cfg.Args, cfg); err != nil {
-		return false, errors.Wrap(err, "Failed to decode configuration from flags")
+		return false, fmt.Errorf("failed to decode configuration from flags: %w", err)
 	}
 
 	return true, nil

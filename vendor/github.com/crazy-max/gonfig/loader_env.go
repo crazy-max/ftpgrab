@@ -1,10 +1,10 @@
 package gonfig
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/crazy-max/gonfig/env"
-	"github.com/pkg/errors"
 )
 
 // EnvLoader is the structure representring an environment variable loader.
@@ -44,7 +44,7 @@ func (l *EnvLoader) Load(cfg interface{}) (bool, error) {
 	}
 
 	if err := env.Decode(l.vars, prefix, cfg); err != nil {
-		return false, errors.Wrap(err, "Failed to decode configuration from environment variables")
+		return false, fmt.Errorf("failed to decode configuration from environment variables: %w", err)
 	}
 
 	return true, nil
