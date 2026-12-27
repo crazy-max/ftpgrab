@@ -150,12 +150,20 @@ Number of retries in case of download failure. (default: `3`)
 ## `concurrency`
 
 Maximum number of simultaneous file downloads. (default: `1`, minimum: `1`)
-Concurrent FTP transfers use separate sessions, opened lazily and reused within
-the run. SFTP workers share one SSH/SFTP connection. The number of workers is
-limited to the number of independent groups of files. Directory listing remains
-sequential. Files sharing a destination or database history key are processed
-in their original order by one worker. Destination paths differing only in case
-are also grouped together for filesystem compatibility.
+Concurrent FTP operations use separate sessions, opened lazily and reused within
+the run. SFTP workers share one SSH/SFTP connection. The number of download
+workers is limited to the number of independent groups of files. Files sharing a
+destination or database history key are processed in their original order by one
+worker. Destination paths differing only in case are also grouped together for
+filesystem compatibility.
+
+With a value of `3` or more, subdirectories are also listed concurrently before
+any download starts. This uses one connection less than the maximum, so that one
+is free to reconnect if all of them drop. With FTP, every run on a source with
+subdirectories can open that many sessions, even when there is nothing to
+download. This pays off when a source has many directories. For a few
+directories on a server with slow logins, it can take longer than listing them
+one by one.
 
 Choose a value within the server's per-user connection limit. If an additional
 FTP session cannot be opened, FTPGrab logs a warning and continues with fewer
