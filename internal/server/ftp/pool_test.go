@@ -190,6 +190,279 @@ func TestPoolRetiresFailedSession(t *testing.T) {
 	p.release(other)
 }
 
+// limitedServer refuses logins once limit sessions are open. A dropped session
+// still counts for the time it lingers.
+type limitedServer struct {
+	limit    int
+	lingers  time.Duration
+	breaks   string // Directory whose listing drops the session.
+	mu       sync.Mutex
+	open     int
+	attempts []time.Time
+	err      error // Outcome of refused logins.
+	conns    []*limitedConn
+}
+
+type limitedConn struct {
+	*stubFTPConn
+	server  *limitedServer
+	dropped bool
+}
+
+func (s *limitedServer) dial(string, netDialFunc, ...ftplib.DialOption) (ftpConn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attempts = append(s.attempts, time.Now())
+	if s.open >= s.limit {
+		return nil, s.err
+	}
+	s.open++
+	conn := &limitedConn{stubFTPConn: &stubFTPConn{}, server: s}
+	s.conns = append(s.conns, conn)
+	return conn, nil
+}
+
+// dropAll breaks every session at once.
+func (s *limitedServer) dropAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, conn := range s.conns {
+		conn.drop()
+	}
+}
+
+func (c *limitedConn) drop() {
+	if c.dropped || c.quitCall > 0 {
+		return
+	}
+	c.dropped = true
+	time.AfterFunc(c.server.lingers, func() {
+		c.server.mu.Lock()
+		defer c.server.mu.Unlock()
+		c.server.open--
+	})
+}
+
+func (c *limitedConn) List(dir string) ([]*ftplib.Entry, error) {
+	time.Sleep(100 * time.Millisecond)
+	c.server.mu.Lock()
+	defer c.server.mu.Unlock()
+	if dir == c.server.breaks {
+		c.drop()
+	}
+	if c.dropped {
+		return nil, io.EOF
+	}
+	return []*ftplib.Entry{{Name: "file"}}, nil
+}
+
+func (c *limitedConn) Quit() error {
+	c.server.mu.Lock()
+	defer c.server.mu.Unlock()
+	c.quitCall++
+	if !c.dropped {
+		c.server.open--
+	}
+	return nil
+}
+
+func (s *limitedServer) pool(t *testing.T) *pool {
+	client := &Client{cfg: (&config.ServerFTP{}).GetDefaults(), dial: s.dial}
+	require.NoError(t, client.connect())
+	return newPool(client)
+}
+
+// list reads directories at once, then the failed ones again one by one like the
+// grabber does. It returns how many failed twice.
+func list(t *testing.T, p *pool, dirs ...string) int {
+	var mu sync.Mutex
+	var failed []string
+	var listings sync.WaitGroup
+	for _, dir := range dirs {
+		listings.Go(func() {
+			entries, err := p.ReadDir(dir)
+			if err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				failed = append(failed, dir)
+				return
+			}
+			assert.Len(t, entries, 1)
+		})
+	}
+	listings.Wait()
+	lost := 0
+	for _, dir := range failed {
+		if _, err := p.ReadDir(dir); err != nil {
+			lost++
+		}
+	}
+	return lost
+}
+
+func TestPoolRecoversWhenEverySessionDrops(t *testing.T) {
+	refused := errors.New("421 Too many connections")
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		lingers time.Duration
+		err     error
+		lost    bool
+		last    time.Duration // Time of the last login since the sessions dropped.
+	}{
+		{name: "dropped sessions count briefly", limit: 2, lingers: 500 * time.Millisecond, err: refused, last: time.Second},
+		{name: "for a few seconds", limit: 2, lingers: 2 * time.Second, err: refused, last: 4 * time.Second},
+		{name: "for longer", limit: 2, lingers: 12 * time.Second, err: refused, last: 14 * time.Second},
+		{name: "second login refused", limit: 1, lingers: 2 * time.Second, err: refused, last: 4 * time.Second},
+		{name: "for too long", limit: 2, lingers: time.Hour, err: refused, lost: true, last: 14 * time.Second},
+		{name: "server went silent", limit: 2, lingers: time.Hour, err: timeoutError{}, lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &limitedServer{limit: tc.limit, lingers: tc.lingers, err: tc.err}
+				p := server.pool(t)
+				start := time.Now()
+				time.AfterFunc(50*time.Millisecond, server.dropAll)
+				failed := list(t, p, "/a", "/b")
+				if tc.lost {
+					assert.Equal(t, 2, failed)
+					attempts := len(server.attempts)
+					assert.Equal(t, 2, list(t, p, "/a", "/b"))
+					assert.Len(t, server.attempts, attempts, "a lost server must fail fast")
+				} else {
+					assert.Zero(t, failed)
+				}
+				// Every failure shows 100ms after the start.
+				last := server.attempts[len(server.attempts)-1].Sub(start)
+				assert.Equal(t, tc.last, last.Truncate(time.Second))
+				require.NoError(t, p.Close())
+				for i, conn := range server.conns {
+					assert.Equal(t, 1, conn.quitCall, "session %d", i)
+				}
+			})
+		})
+	}
+}
+
+func TestPoolGrowsAgainAfterSessionsDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// One login is free, so one session reconnects at once while the server
+		// still counts the others and refuses to replace them.
+		server := &limitedServer{limit: 4, lingers: 3 * time.Second, err: errors.New("421 Too many connections")}
+		p := server.pool(t)
+		require.Zero(t, list(t, p, "/a", "/b", "/c"))
+		require.Len(t, p.sessions, 3)
+		time.AfterFunc(50*time.Millisecond, server.dropAll)
+		assert.Zero(t, list(t, p, "/a", "/b", "/c"))
+		assert.Zero(t, list(t, p, "/a", "/b", "/c"))
+		require.True(t, p.limited)
+		require.Len(t, p.sessions, 1)
+
+		time.Sleep(limitRetry)
+		assert.Zero(t, list(t, p, "/a", "/b", "/c"))
+		assert.Len(t, p.sessions, 3)
+		assert.Zero(t, p.retryAt, "the limit must be tested again only once")
+		require.NoError(t, p.Close())
+	})
+}
+
+func TestPoolGrowsAgainDuringLongDownloads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("421 Too many connections")
+		connected := func() *Client { return &Client{cfg: (&config.ServerFTP{}).GetDefaults(), ftp: &stubFTPConn{}} }
+		p := newPool(connected())
+		p.connectFunc = func() (*Client, error) { return connected(), nil }
+		busy, err := p.acquire()
+		require.NoError(t, err)
+		lost, err := p.acquire()
+		require.NoError(t, err)
+
+		lost.connectErr = refused
+		p.release(lost)
+		full := time.Now().Add(time.Second)
+		p.connectFunc = func() (*Client, error) {
+			if time.Now().Before(full) {
+				return nil, refused
+			}
+			return connected(), nil
+		}
+		waited := make(chan time.Duration)
+		go func() {
+			start := time.Now()
+			session, err := p.acquire()
+			if err != nil {
+				t.Error(err)
+			} else {
+				p.release(session)
+			}
+			waited <- time.Since(start)
+		}()
+		// The server has room again after a second, but the other session is busy.
+		assert.Equal(t, limitRetry, <-waited)
+		p.release(busy)
+		require.NoError(t, p.Close())
+	})
+}
+
+func TestPoolBreakingDirectory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const sessions = 6
+		server := &limitedServer{limit: sessions, lingers: 2 * time.Second, err: errors.New("421 Too many connections"), breaks: "/bad"}
+		p := server.pool(t)
+		require.Zero(t, list(t, p, "/a", "/b", "/c", "/d", "/e", "/f"))
+		require.Len(t, p.sessions, sessions)
+
+		assert.Equal(t, 1, list(t, p, "/bad"))
+		assert.Len(t, p.sessions, sessions-2, "a directory must not break every session")
+
+		// However often sessions break, a run only waits for a server once.
+		start := time.Now()
+		for range 100 {
+			assert.Equal(t, 1, list(t, p, "/bad"))
+		}
+		assert.Less(t, time.Since(start), 20*time.Second)
+		require.NoError(t, p.Close())
+	})
+}
+
+func TestPoolRecoveryKeepsHealthySession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := func() (*Client, *stubFTPConn) {
+			conn := &stubFTPConn{}
+			return &Client{cfg: (&config.ServerFTP{}).GetDefaults(), ftp: conn}, conn
+		}
+		last, _ := client()
+		healthy, healthyConn := client()
+		p := newPool(last)
+		borrowed, err := p.acquire()
+		require.NoError(t, err)
+		// The last session fails while another one is still connecting.
+		p.connectFunc = func() (*Client, error) {
+			time.Sleep(time.Second)
+			return healthy, nil
+		}
+		var operation sync.WaitGroup
+		operation.Go(func() {
+			session, err := p.acquire()
+			if assert.NoError(t, err) {
+				assert.Same(t, healthy, session)
+				p.release(session)
+			}
+		})
+		synctest.Wait()
+		borrowed.ftp, borrowed.connectErr = nil, errors.New("reconnect refused")
+		p.release(borrowed)
+		operation.Wait()
+		assert.Equal(t, []*Client{healthy}, p.sessions)
+		session, err := p.acquire()
+		require.NoError(t, err)
+		assert.Same(t, healthy, session)
+		p.release(session)
+		require.NoError(t, p.Close())
+		assert.Equal(t, 1, healthyConn.quitCall)
+	})
+}
+
 func TestPoolPreservesLastSessionReconnectFailure(t *testing.T) {
 	conn := &stubFTPConn{retrErr: net.ErrClosed}
 	dials := 0

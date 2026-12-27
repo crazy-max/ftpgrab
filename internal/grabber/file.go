@@ -41,23 +41,7 @@ func (c *Client) ListFiles() []File {
 	return files
 }
 
-func (c *Client) readDir(base string, srcdir string, destdir string) []File {
-	var files []File
-
-	items, err := c.server.ReadDir(srcdir)
-	if err != nil {
-		log.Error().Err(err).Str("source", base).Msgf("Cannot read directory %s", srcdir)
-		return []File{}
-	}
-
-	for _, item := range items {
-		files = append(files, c.readFile(base, srcdir, destdir, item)...)
-	}
-
-	return files
-}
-
-func (c *Client) readFile(base string, srcdir string, destdir string, file os.FileInfo) []File {
+func (c *Client) readFile(base string, srcdir string, destdir string, file os.FileInfo) []entry {
 	if !validRemoteName(file.Name()) {
 		log.Error().Str("source", srcdir).Str("name", file.Name()).Msg("Skipping unsafe remote filename")
 		return nil
@@ -72,17 +56,17 @@ func (c *Client) readFile(base string, srcdir string, destdir string, file os.Fi
 	destfile := filepath.Join(destdir, file.Name())
 
 	if file.IsDir() {
-		return c.readDir(base, srcfile, destfile)
+		return []entry{{dir: &directory{srcdir: srcfile, destdir: destfile}}}
 	}
 
-	return []File{
-		{
+	return []entry{{
+		file: File{
 			Base:    base,
 			SrcDir:  srcdir,
 			DestDir: destdir,
 			Info:    file,
 		},
-	}
+	}}
 }
 
 // validRemoteName checks that a decoded listing entry is one local filename.

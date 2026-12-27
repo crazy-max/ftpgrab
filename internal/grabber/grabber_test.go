@@ -8,10 +8,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/crazy-max/ftpgrab/v7/internal/config"
@@ -581,9 +584,137 @@ func tempFirstClient(t *testing.T, output string) *Client {
 	return client
 }
 
+func TestListFilesConcurrency(t *testing.T) {
+	const width, depth = 3, 4
+	dir := func(name string) os.FileInfo { return stubFileInfo{name: name, dir: true} }
+	entries := map[string][]os.FileInfo{}
+	var want []string
+	var add func(string, int)
+	add = func(parent string, level int) {
+		// A file on each side of the directories shows that both are kept in place.
+		items := []os.FileInfo{stubFileInfo{name: "a.mkv"}}
+		want = append(want, path.Join(parent, "a.mkv"))
+		if level < depth {
+			for i := range width {
+				name := fmt.Sprintf("dir%d", i)
+				items = append(items, dir(name))
+				add(path.Join(parent, name), level+1)
+			}
+		}
+		entries[parent] = append(items, stubFileInfo{name: "z.mkv"})
+		want = append(want, path.Join(parent, "z.mkv"))
+	}
+	add("/src", 0)
+
+	for _, tc := range []struct {
+		name        string
+		concurrency int
+		limit       int32  // Listings the server accepts at once, 0 for any number.
+		broken      string // Directory that can never be listed.
+	}{
+		{name: "sequential default", concurrency: 1},
+		{name: "sequential to keep a connection free", concurrency: 2},
+		{name: "fewer workers than levels", concurrency: 3},
+		{name: "more workers than levels", concurrency: 8},
+		{name: "server accepts fewer listings", concurrency: 8, limit: 3},
+		{name: "unreadable directory", concurrency: 8, broken: "/src/dir1"},
+		{name: "unreadable directory before others to retry", concurrency: 8, limit: 3, broken: "/src/dir0"},
+		{name: "unreadable directory sequentially", concurrency: 1, broken: "/src/dir1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				workers := max(tc.concurrency-1, 1)
+				var active, peak, listed atomic.Int32
+				var tried sync.Map
+				var requested []string // Only read for a sequential listing.
+				client := &Client{
+					config: &config.Download{Output: "downloads", CreateBaseDir: new(false), Concurrency: tc.concurrency},
+					server: &server.Client{Handler: &stubServerHandler{
+						common: config.ServerCommon{Sources: []string{"/src"}},
+						readDir: func(source string) ([]os.FileInfo, error) {
+							now := active.Add(1)
+							defer active.Add(-1)
+							if workers == 1 {
+								requested = append(requested, source)
+							}
+							if _, again := tried.LoadOrStore(source, true); again {
+								assert.Equal(t, int32(1), now, "a retry must run alone")
+								assert.Greater(t, workers, 1, "a sequential listing must not be retried")
+							}
+							for old := peak.Load(); now > old && !peak.CompareAndSwap(old, now); old = peak.Load() {
+							}
+							// Earlier siblings answer last, so order cannot come from timing.
+							sibling := time.Duration(strings.IndexByte("012", source[len(source)-1]))
+							time.Sleep(time.Second - sibling*time.Millisecond)
+							if source == tc.broken || tc.limit > 0 && now > tc.limit {
+								return nil, errors.New("refused")
+							}
+							listed.Add(1)
+							return entries[source], nil
+						},
+					}},
+				}
+
+				var got []string
+				for _, file := range client.ListFiles() {
+					got = append(got, path.Join(file.SrcDir, file.Info.Name()))
+				}
+				expected := want
+				if tc.broken != "" {
+					expected = slices.DeleteFunc(slices.Clone(want), func(name string) bool {
+						return strings.HasPrefix(name, tc.broken+"/")
+					})
+				} else {
+					assert.Equal(t, len(entries), int(listed.Load()))
+				}
+				assert.Equal(t, expected, got)
+				assert.Equal(t, workers, int(peak.Load()))
+				// Names sort like the server's order, so depth first is sorted order.
+				assert.True(t, slices.IsSorted(requested))
+			})
+		})
+	}
+}
+
+func TestListFilesBoundsWorkers(t *testing.T) {
+	const concurrency, width = 8, 1000
+	entries := map[string][]os.FileInfo{}
+	for i := range width {
+		name := fmt.Sprintf("dir%d", i)
+		entries["/src"] = append(entries["/src"], stubFileInfo{name: name, dir: true})
+		entries["/src/"+name] = []os.FileInfo{stubFileInfo{name: "a.mkv"}}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var active atomic.Int32
+		var mu sync.Mutex
+		var listings, goroutines int
+		before := runtime.NumGoroutine()
+		client := &Client{
+			config: &config.Download{Output: "downloads", CreateBaseDir: new(false), Concurrency: concurrency},
+			server: &server.Client{Handler: &stubServerHandler{
+				common: config.ServerCommon{Sources: []string{"/src"}},
+				readDir: func(source string) ([]os.FileInfo, error) {
+					active.Add(1)
+					defer active.Add(-1)
+					time.Sleep(time.Second)
+					mu.Lock()
+					defer mu.Unlock()
+					listings = max(listings, int(active.Load()))
+					goroutines = max(goroutines, runtime.NumGoroutine()-before)
+					return entries[source], nil
+				},
+			}},
+		}
+		assert.Len(t, client.ListFiles(), width)
+		assert.Equal(t, concurrency-1, listings)
+		assert.Less(t, goroutines, concurrency)
+	})
+}
+
 type stubServerHandler struct {
 	common   config.ServerCommon
 	entries  map[string][]os.FileInfo
+	readDir  func(string) ([]os.FileInfo, error)
 	retrieve func(string, io.Writer) error
 	close    func() error
 }
@@ -593,6 +724,9 @@ func (h *stubServerHandler) Common() config.ServerCommon {
 }
 
 func (h *stubServerHandler) ReadDir(source string) ([]os.FileInfo, error) {
+	if h.readDir != nil {
+		return h.readDir(source)
+	}
 	return h.entries[source], nil
 }
 
