@@ -43,7 +43,7 @@ jobs:
           targets: docs
       -
         name: Check GitHub Pages status
-        uses: crazy-max/ghaction-github-status@f0ef9e1cf727f9f76f8485f8c525fa03afc4ec02 # v5.0.0
+        uses: crazy-max/ghaction-github-status@932ab9a351bb7d253906335c413511165765951a # v5.1.0
         with:
           pages_threshold: major_outage
       -
